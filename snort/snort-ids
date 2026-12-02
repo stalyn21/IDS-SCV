@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Runs Snort 3 on the interface that has ADDRESS (from /etc/default/snort-ids), protecting that address.
+#   snort-ids           watch; alerts in /var/log/snort/alert_json.txt, and also on the console
+#   snort-ids --check   only validate the configuration and the rules
+set -euo pipefail
+
+# shellcheck source=/dev/null
+[[ -r /etc/default/snort-ids ]] && source /etc/default/snort-ids
+address=${ADDRESS:?ADDRESS is not set: run provision/snort.sh}
+export SNORT_HOME_NET="$address/32"
+config=(-c /usr/local/etc/snort/snort.lua --tweaks lab)
+
+if [[ ${1:-} == --check ]]; then
+  exec /usr/local/bin/snort "${config[@]}" -T -q
+fi
+
+interface=$(ip -o -4 addr show | awk -v a="$address" '{split($4, p, "/")} p[1] == a {print $2; exit}')
+[[ -n $interface ]] || { echo "error: no interface has the address $address" >&2; exit 1; }
+
+# The network card joins packets (GRO, LRO) before Snort sees them: it would miss what is inside.
+ethtool -K "$interface" gro off lro off 2>/dev/null || true
+
+# -k none: virtual cards leave the checksums to compute, and Snort would discard those packets.
+# stdbuf: the console is a pipe to the journal, and each alert must arrive at once.
+exec stdbuf -oL -eL /usr/local/bin/snort "${config[@]}" --daq afpacket -i "$interface" -l /var/log/snort -k none -u snort -g snort

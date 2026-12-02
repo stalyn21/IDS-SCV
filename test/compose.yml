@@ -1,0 +1,15 @@
+# The two machines of the Vagrantfile on an isolated network, with the same addresses scheme.
+name: ids-scv-test
+services:
+  ids:
+    build: { context: .., dockerfile: test/ids.Dockerfile }
+    cap_add: [NET_ADMIN]   # ethtool and nftables
+    networks: { lab: { ipv4_address: 10.56.0.10 } }
+  attacker:
+    build: { context: .., dockerfile: test/attacker.Dockerfile }
+    init: true
+    networks: { lab: { ipv4_address: 10.56.0.20 } }
+networks:
+  lab:
+    internal: true   # no internet: the attacks stay inside
+    ipam: { config: [{ subnet: 10.56.0.0/24 }] }

@@ -1,96 +1,116 @@
-# Intrusion Detection System with Snort, and Vagrant
+# IDS-SCV: an intrusion detection lab with Snort 3 and Vagrant
 
-Nowadays, intrusion Detection systems play a significant role in Network security
-because internet use is overgrowing, and the possibility of attack is also increasing
-in that ratio. For this reason, Martin Roesch designed Snort technology in 1998
-to detect network intrusions. Since then, it has been created and maintained by
-Cisco. Furthermore, Snort is a robust open-source intrusion detection (IDS) and
-prevention system (IPS); also, it is located in the DevOps periodic table in the security
-section. In addition, Snort allows protocol analysis, searching/matching of content, and
-detection of a wide range of attacks and probes, including buffer, overflows, stealth port
-scans, Common Gateway Interface (CGI) attacks, Server Message Block (SMB) probes,
-operating system fingerprinting attempts, among other capabilities. In other words, it
-contains various features such as real-time traffic monitoring, packet logging, protocol
-analysis, content matching, and operating system fingerprinting. Furthermore, it can be
-installed in any network environment and create logs, is open-source, and rules are easy
-to implement, facilitating its usage.
+[![CI](https://github.com/stalyn21/IDS-SCV/actions/workflows/ci.yml/badge.svg)](https://github.com/stalyn21/IDS-SCV/actions/workflows/ci.yml)
+
+**[Versión en español](README.es.md)**
+
+Two virtual machines on a private network: `ids` runs [Snort 3](https://www.snort.org/) as a service and watches its own interface; `attacker` scans it and tries to connect. Each attack has a rule that detects it, and CI checks that every rule fires, and that normal traffic does not.
+
+```mermaid
+flowchart LR
+  attacker["attacker<br/>192.168.56.20<br/>nmap, ping, nc"] -- private network --> ids
+  subgraph ids["ids · 192.168.56.10"]
+    snort["Snort 3<br/>local.rules + port_scan"] --> alerts["/var/log/snort/alert_json.txt"]
+    nft["nftables<br/>ICMP limit (optional)"]
+  end
+```
 
 ## Requirements
 
-- Linux as OS
-- Vagrant
-- Python 3
-- Git
+- [Vagrant](https://developer.hashicorp.com/vagrant) 2.4 or later, with VirtualBox 7, or with libvirt and the `vagrant-libvirt` plugin
+- `rsync`, to copy the repository into the machines
+- 4 GB of free memory and about 10 GB of disk
 
-## Installation
+## Start
 
-Clonne repository:
-```
-$ git clone https://github.com/stalyn21/IDS-SCV.git
-```
-
-Create a directory with "snort" name and copy Vagrant file:
-```
-$ mkdir snort
-$ cp ./IDS-SCV/Vagrantfile ./snort/Vagrantfile
+```bash
+git clone https://github.com/stalyn21/IDS-SCV.git
+cd IDS-SCV
+vagrant up               # the first time it compiles Snort: about 15 minutes
 ```
 
-Wake up the virtual machine with Vagrant:
-```
-$ cd snort/
-$ vagrant up
+The `ids` machine compiles Snort 3.13.2.0 and libdaq 3.0.29 from their sources, verified by checksum, and starts the `snort-ids` service. Running `vagrant provision ids` again only rebuilds if the version changed.
+
+## Attack and watch
+
+In one terminal, the alerts as they arrive:
+
+```bash
+vagrant ssh ids -c "sudo journalctl -u snort-ids -f"
 ```
 
-Connect to virtual machine:
-```
-$ vagrant ssh
+In another one, the attacks: all of them, or only some.
+
+```bash
+vagrant ssh attacker -c "sudo /vagrant/attacks/run.sh 192.168.56.10"
+vagrant ssh attacker -c "sudo /vagrant/attacks/run.sh 192.168.56.10 null-scan brute-force"
 ```
 
-Check your interface, mask and IP address:
-```
-$ ip addr
-```
+Each alert is also a JSON line, easy to filter:
 
-Execute install.sh file and put your IP, mask and interface during Snort installation:
-```
-$ ./IDS-SCV/install.sh
+```bash
+vagrant ssh ids -c "sudo jq -c '{sid, msg, src_addr}' /var/log/snort/alert_json.txt"
 ```
 
-Reemplace you IP and mask inside of the snort config file:
-```
-$ sudo nano /etc/snort/snort.conf
+## Rules
 
----- Before ----
-ipvar HOME_NET any
+They are in [`snort/local.rules`](snort/local.rules), in Snort 3 syntax.
 
----- Now ----
-ipvar HOME_NET <ip addr>
+| SID | Detects | Attack |
+|---|---|---|
+| 1000001 | ICMP echo request | `ping` |
+| 1000002 | Echo request larger than 1000 bytes, like the ping of death | `big-ping` |
+| 1000003 | SSH connection attempt | `ssh` |
+| 1000004 | FTP connection attempt | `ftp` |
+| 1000005 | More than 5 SSH connections in 30 seconds from the same address | `brute-force` |
+| 1000006 | TCP NULL scan | `null-scan` |
+| 116:401 | TCP Xmas scan, from the TCP decoder of Snort | `xmas-scan` |
+| 122:* | Port scan, from the `port_scan` inspector of Snort | `port-scan` |
 
-```
+To add one: write it in `local.rules` with a SID from 1000000 up, validate it with `sudo snort-ids --check` and restart the service with `sudo systemctl restart snort-ids`.
 
-### OPTIONAL
-Execute firewall file to ping of death
-```
-$ ./IDS-SCV/firewall.sh
-```
+## Block, not only detect
 
-## Usage
-Put you interface in snort valid file:
-```
-$ nano IDS-SCV/snort_setup/snort_valid.sh
+Snort only detects. To limit the echo requests that reach `ids` (a burst of 7, then 2 per minute):
 
----- Interface Variable ----
-interface='interface'
-
+```bash
+vagrant ssh ids -c "sudo /vagrant/firewall/icmp-limit.sh 192.168.56.10"
+vagrant ssh ids -c "sudo /vagrant/firewall/icmp-limit.sh --remove"
 ```
 
-Valid and run snort rules:
-```
-$ ./IDS-SCV/snort_setup/snort_valid.sh
+It uses its own nftables table, so it does not touch the other rules of the machine.
+
+## Tests
+
+CI does not start virtual machines: it builds both machines as containers with the same provisioning scripts, runs each attack and checks the alerts. To run it locally, with Docker:
+
+```bash
+bash test/run.sh
 ```
 
-## Reference
+It checks that the configuration is valid and rejects broken rules, that Snort runs without root, that each attack raises its rule and not the others, that normal traffic raises nothing, and that the firewall drops the excess and leaves other tables alone.
 
-- Acar, Emrullah: What is snort?What is Snort? https://medium.com/@acaremrullahkku/what-is-snort-547916bece5f, December 2018. Access in Junio, 2022. System and Network Administration 5
-- [Snort Website](https://www.snort.org/)
-- [Vagrant website](https://www.vagrantup.com/)
+## Structure
+
+```
+├── Vagrantfile           the two machines
+├── provision/            installation of each machine
+├── snort/                rules, configuration and service of Snort
+├── attacks/run.sh        attacks, from the attacker machine
+├── firewall/             ICMP limit with nftables
+└── test/                 the same lab in containers, for CI
+```
+
+## History
+
+It started in 2022 as a project for a System and Network Administration course, with Snort 2 on Ubuntu 18.04. In 2026 it moved to Snort 3 on Ubuntu 26.04: rules in the new syntax and with valid SIDs, the scanner of Snort 3, nftables instead of flushing iptables, Snort as a service without root, no SSH passwords, and tests in CI.
+
+## Responsible use
+
+The attacks are for these machines. Do not run them against networks or hosts that are not yours.
+
+## References
+
+- [Snort 3 documentation](https://docs.snort.org/)
+- [Snort 3 rule writing guide](https://docs.snort.org/rules/)
+- [Vagrant documentation](https://developer.hashicorp.com/vagrant/docs)

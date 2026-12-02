@@ -1,0 +1,18 @@
+[Unit]
+Description=Snort 3 intrusion detection on the lab interface
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/snort-ids
+Restart=on-failure
+RestartSec=5
+# Snort opens the interface as root and then runs as the snort user (-u, -g).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/log/snort
+
+[Install]
+WantedBy=multi-user.target

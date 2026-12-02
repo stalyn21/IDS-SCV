@@ -1,0 +1,19 @@
+# Rules of the lab, in Snort 3 syntax. Local SIDs start at 1000000: lower ones belong to official rules.
+# Each one has an attack in attacks/run.sh and a test in test/run.sh.
+
+# Reconnaissance: someone checks that the host is alive.
+alert icmp any any -> $HOME_NET any ( msg:"ICMP echo request"; itype:8; classtype:misc-activity; sid:1000001; rev:2; )
+
+# Oversized echo requests, like the old ping of death. Normal pings carry 56 bytes.
+alert icmp any any -> $HOME_NET any ( msg:"ICMP echo request larger than 1000 bytes"; itype:8; dsize:>1000; classtype:attempted-dos; sid:1000002; rev:2; )
+
+# A new connection to SSH or FTP: only the SYN, so that one connection is one alert.
+alert tcp any any -> $HOME_NET 22 ( msg:"SSH connection attempt"; flags:S; flow:stateless; classtype:attempted-user; sid:1000003; rev:2; )
+alert tcp any any -> $HOME_NET 21 ( msg:"FTP connection attempt"; flags:S; flow:stateless; classtype:attempted-user; sid:1000004; rev:2; )
+
+# Many SSH connections from the same address: password guessing. Alerts from the sixth in 30 seconds.
+alert tcp any any -> $HOME_NET 22 ( msg:"SSH brute force: more than 5 connections in 30 seconds"; flags:S; flow:stateless; detection_filter:track by_src, count 5, seconds 30; classtype:attempted-user; sid:1000005; rev:1; )
+
+# A scan with no TCP flags, which no normal TCP stack sends. The Xmas scan (FIN, PSH, URG) needs no rule:
+# the TCP decoder of Snort already raises 116:401, and does not pass those packets to the rules.
+alert tcp any any -> $HOME_NET any ( msg:"TCP NULL scan"; flags:0; flow:stateless; classtype:attempted-recon; sid:1000006; rev:1; )
